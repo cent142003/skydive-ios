@@ -1,0 +1,94 @@
+version: 2.1
+parameters:
+  build_unsigned:
+    type: boolean
+    default: false
+jobs:
+  experimental:
+    macos:
+      xcode: "27.0"
+    resource_class: m4pro.medium
+    steps:
+      - checkout
+      - run:
+          name: Verify exact PR19 source and tools
+          command: |
+            set -euo pipefail
+            test "$CIRCLE_PROJECT_USERNAME/$CIRCLE_PROJECT_REPONAME" = cent142003/skydive-ios
+            test "$CIRCLE_BRANCH" = backup/pr19-export-cleanup
+            test "$(git rev-parse HEAD^^)" = 828538cc26dc9d38d69504de7e7542cc32010d8f
+            test "$(git rev-parse HEAD^^^)" = 10456012c84261a648005dc594c07bde4c5a5370
+            test "$(git rev-parse HEAD^)" = f92bde0cfef3e6e9cfc367808059cb874cb22bf8
+            test "$(git diff --name-only HEAD^ HEAD)" = .circleci/config.yml
+            git diff --exit-code HEAD
+            test ! -e Config/Local.xcconfig
+            xcodebuild -version | tee /tmp/xcode-version
+            grep -Fx 'Build version 27A266a' /tmp/xcode-version
+            brew install xcodegen ripgrep
+            export PATH="$HOME/.cargo/bin:$PATH"
+            if ! command -v rustup >/dev/null; then
+              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
+              sh /tmp/rustup-init.sh -y --profile minimal --no-modify-path
+            fi
+            rustup toolchain install 1.95.0 --profile minimal
+            rustup target add --toolchain 1.95.0 aarch64-apple-ios aarch64-apple-ios-sim
+            mkdir evidence
+      - run:
+          name: Build unsigned external variant and check bundle
+          command: |
+            set -euo pipefail
+            export PATH="$HOME/.cargo/bin:$PATH" RUSTUP_TOOLCHAIN=1.95.0
+            python3 Scripts/bootstrap.py
+            bash Scripts/build-glide-pairing.sh
+            xcodegen generate --spec project-wireguard.yml
+            opts=(-project SkydiveWireGuard.xcodeproj -scheme CellUseDemo -configuration Debug -destination generic/platform=iOS -derivedDataPath .build/PR19 -skipMacroValidation CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO)
+            xcodebuild "${opts[@]}" -resolvePackageDependencies
+            xcodebuild "${opts[@]}" -showBuildSettings > /tmp/settings
+            grep -E ' (CODE_SIGN_ENTITLEMENTS|CODE_SIGNING_ALLOWED|SWIFT_ACTIVE_COMPILATION_CONDITIONS|PRODUCT_BUNDLE_IDENTIFIER) =' /tmp/settings | tee evidence/settings.txt
+            xcodebuild "${opts[@]}" build > /tmp/compile.log 2>&1 || { grep -E 'error:|BUILD FAILED' /tmp/compile.log | tail -30; exit 1; }
+            tail -3 /tmp/compile.log
+            grep -q EXTERNAL_TUNNEL evidence/settings.txt
+            ! grep -E 'CODE_SIGN_ENTITLEMENTS = .+' evidence/settings.txt || exit 1
+            app=.build/PR19/Build/Products/Debug-iphoneos/CellUseDemo.app
+            test -x "$app/CellUseDemo"
+            test "$(find "$app" -name '*.appex' -exec basename {} \;)" = SkydiveActivity.appex
+            test -z "$(find "$app" \( -name '*.mobileprovision' -o -name _CodeSignature -o -name '*.conf' \))"
+            for bin in "$app/CellUseDemo" "$app/PlugIns/SkydiveActivity.appex/SkydiveActivity"; do
+              codesign -d "$bin" 2> /tmp/sign && exit 1
+              grep -i 'not signed' /tmp/sign
+            done
+            mkdir Payload
+            ditto "$app" Payload/CellUseDemo.app
+            zip -qry -y evidence/EXPERIMENTAL-PR19-cleanup-unsigned-not-for-device.ipa Payload
+            shasum -a 256 evidence/*.ipa | tee evidence/hash.txt
+            echo 'EXPERIMENTAL - security review still open, unsigned, not for device' > evidence/NOTICE.txt
+      - run:
+          name: Synthetic tests and disposable loopback interop
+          when: always
+          command: |
+            set -euo pipefail
+            test -d evidence
+            umask 077
+            export PATH="$HOME/.cargo/bin:$PATH" RUSTUP_TOOLCHAIN=1.95.0
+            rc=0
+            swiftc -swift-version 6 -D EXTERNAL_TUNNEL Examples/CellUseDemo/ProfileExport.swift Scripts/ProfileExportChecks.swift -o /tmp/profile-checks
+            /tmp/profile-checks | tee evidence/profile-tests.txt
+            test "$(grep -c '^PASS ' evidence/profile-tests.txt)" = 24
+            python3 Scripts/test-bootstrap.py -v 2>&1 | tee evidence/bootstrap.txt || rc=1
+            swift test --scratch-path .build/core 2>&1 | tee evidence/core.txt || rc=1
+            bash Scripts/test-wireguard.sh > /tmp/interop-output 2>&1 || rc=1
+            grep -E "^(ok  |FAIL|error:|error\[)" /tmp/interop-output | tee evidence/interop.txt || rc=1
+            swift test --package-path Runtime --scratch-path .build/runtime-tests 2>&1 | tee evidence/runtime.txt || rc=1
+            git diff --exit-code HEAD --stat
+            exit "$rc"
+      - store_artifacts:
+          path: evidence
+          destination: experimental
+workflows:
+  manual:
+    when: << pipeline.parameters.build_unsigned >>
+    jobs:
+      - experimental:
+          filters:
+            branches:
+              only: backup/pr19-export-cleanup
