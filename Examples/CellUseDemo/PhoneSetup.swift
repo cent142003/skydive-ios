@@ -16,7 +16,11 @@ struct PhoneSetup: View {
     @State private var retryPair = false
     @State private var tools = false
     #if EXTERNAL_TUNNEL
-    @State private var tunnelFile: URL?
+    @Environment(\.scenePhase) private var exportPhase
+    @State private var confirmExport = false
+    @State private var presented: ProfileExport.Lease?
+    @State private var pending: ProfileExport.Lease?
+    @State private var exportProblem = false
     #endif
 
     enum Stage {
@@ -120,10 +124,37 @@ struct PhoneSetup: View {
             }
         }
         .interactiveDismissDisabled(busy)
+        #if EXTERNAL_TUNNEL
+        .alert("Export a private key?", isPresented: $confirmExport) {
+            Button("Cancel", role: .cancel) {}
+            Button("Continue to share sheet") {
+                do {
+                    let lease = try model.localConnection.exportConfiguration()
+                    pending = lease
+                    presented = lease
+                } catch { exportProblem = true }
+            }
+        } message: {
+            Text("Choose only WireGuard. Other apps or Files can keep the private key. Skydive can remove only its temporary copy.")
+        }
+        .alert("Check private profile", isPresented: $exportProblem) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Export or cleanup failed. Reopen Skydive to retry cleanup. Delete any copies saved outside Skydive.")
+        }
+        .sheet(item: $presented, onDismiss: { endExport(pending) }) { lease in
+            ProfileShare(lease: lease) { failed in
+                guard pending?.id == lease.id else { return }
+                endExport(lease)
+                if failed { exportProblem = true }
+            }
+        }
+        .onDisappear { endExport(pending) }
+        .onChange(of: exportPhase) { _, phase in
+            if phase == .background { endExport(pending) }
+        }
+        #endif
         .onAppear {
-            #if EXTERNAL_TUNNEL
-            tunnelFile = try? model.localConnection.exportConfiguration()
-            #endif
             if model.phoneReady { stage = .ready }
             else if model.localConnection.status == .connected && model.initialized && !model.hasSession {
                 if model.devices.isEmpty { stage = .pair }
@@ -198,11 +229,18 @@ struct PhoneSetup: View {
     }
 
     #if EXTERNAL_TUNNEL
-    @ViewBuilder private var exportButton: some View {
-        if let tunnelFile {
-            ShareLink(item:tunnelFile) { Label("Export to WireGuard",systemImage:"square.and.arrow.up") }
-                .buttonStyle(.bordered)
-        }
+    private var exportButton: some View {
+        Button { confirmExport = true } label: {
+            Label("Export to WireGuard", systemImage: "square.and.arrow.up")
+        }.buttonStyle(.bordered).disabled(pending != nil)
+    }
+
+    private func endExport(_ lease: ProfileExport.Lease?) {
+        guard let lease, pending?.id == lease.id else { return }
+        presented = nil
+        pending = nil
+        do { try ProfileExport.shared.finish(lease) }
+        catch { exportProblem = true }
     }
     #endif
 
@@ -338,3 +376,20 @@ private extension View {
             .shadow(color:.blue.opacity(0.07),radius:16,y:6)
     }
 }
+
+#if EXTERNAL_TUNNEL
+private struct ProfileShare: UIViewControllerRepresentable {
+    let lease: ProfileExport.Lease
+    let done: @MainActor @Sendable (Bool) -> Void
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        let controller = UIActivityViewController(activityItems: [lease.url], applicationActivities: nil)
+        controller.excludedActivityTypes = [.copyToPasteboard, .mail, .message, .airDrop, .print]
+        controller.completionWithItemsHandler = { [done] _, _, _, error in
+            let failed = error != nil
+            Task { @MainActor in done(failed) }
+        }
+        return controller
+    }
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+#endif

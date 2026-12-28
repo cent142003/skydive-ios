@@ -48,13 +48,12 @@ final class ExternalTunnelController {
     /// WireGuard owns the VPN, so there is nothing to stop here.
     func disconnect() {}
 
-    /// Writes the profile to import into WireGuard. It contains a private key.
-    func exportConfiguration() throws -> URL {
-        try startRelay()
-        guard let keys else { throw Failure.keychain }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Skydive.conf")
-        try Data(keys.clientConfiguration().utf8).write(to: url, options: [.atomic, .completeFileProtection])
-        return url
+    func exportConfiguration() throws -> ProfileExport.Lease {
+        try ProfileExport.shared.begin {
+            try startRelay()
+            guard let keys else { throw Failure.keychain }
+            return Data(keys.clientConfiguration().utf8)
+        }
     }
 
     private func startRelay() throws {

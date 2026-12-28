@@ -22,7 +22,10 @@ Apps signed by a free account expire after seven days.
 ## Connect
 
 1. In Skydive, open **Settings → Phone control** and tap **Export to WireGuard**.
-   If WireGuard isn’t offered, save the file and import it from WireGuard.
+   Confirm only when ready to import. Choose only WireGuard, or cancel if it is unavailable.
+   Do not send the profile or save it to cloud storage. The app removes its own
+   temporary file after sharing, cancellation, dismissal or backgrounding and retries
+   at launch. It cannot retract copies made by another app or the system.
 2. Turn on the Skydive tunnel in WireGuard. It replaces any other active VPN.
 3. Return to Skydive and continue with pairing.
 
