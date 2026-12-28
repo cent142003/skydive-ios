@@ -1,0 +1,44 @@
+version: 2.1
+parameters:
+  build_unsigned:
+    type: boolean
+    default: false
+jobs:
+  unsigned:
+    macos:
+      xcode: "27.0"
+    resource_class: m4pro.medium
+    steps:
+      - checkout
+      - run:
+          name: Verify baseline and build unsigned
+          command: |
+            set -euo pipefail
+            base=10456012c84261a648005dc594c07bde4c5a5370
+            test "$CIRCLE_PROJECT_USERNAME/$CIRCLE_PROJECT_REPONAME" = cent142003/skydive-ios
+            test "$CIRCLE_BRANCH" = backup/circleci-unsigned-0203
+            test "$(git rev-parse HEAD^)" = "$base"
+            test "$(git diff --name-only "$base" HEAD)" = .circleci/config.yml
+            test "$(git rev-parse HEAD:.github/workflows/validate.yml)" = 2199e309b3be96ab58669a18fe963862bd28f3a0
+            git diff --exit-code HEAD
+            xcodebuild -version | grep -Fx 'Build version 27A266a'
+            brew install xcodegen ripgrep
+            export PATH="$HOME/.cargo/bin:$PATH"
+            if ! command -v rustup >/dev/null; then
+              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
+              sh /tmp/rustup-init.sh -y --profile minimal --no-modify-path
+            fi
+            bash Scripts/build-macos.sh
+            test -s .build/cell-use-demo-unsigned.ipa
+            shasum -a 256 .build/cell-use-demo-unsigned.ipa
+      - store_artifacts:
+          path: .build/cell-use-demo-unsigned.ipa
+          destination: cell-use-demo-unsigned.ipa
+workflows:
+  manual:
+    when: << pipeline.parameters.build_unsigned >>
+    jobs:
+      - unsigned:
+          filters:
+            branches:
+              only: backup/circleci-unsigned-0203
